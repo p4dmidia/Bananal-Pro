@@ -1,38 +1,37 @@
-import { createClient } from '@supabase/supabase-js';
+import type { Context } from 'hono';
+import type { Env } from '../types';
+import { getSupabaseClient } from '../lib/supabase';
+import { applyCorsHeaders } from '../lib/cors';
 
-const supabaseUrl = process.env.VITE_SUPABASE_URL || '';
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
-const supabase = createClient(supabaseUrl, supabaseKey);
+export async function handleCreateManualSubscription(c: Context<{ Bindings: Env }>) {
+  applyCorsHeaders(c, { methods: 'POST,OPTIONS' });
 
-export default async function handler(req: any, res: any) {
-  // CORS Configuration
-  const origin = req.headers.origin || '*';
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', origin);
-  res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (c.req.method === 'OPTIONS') {
+    return c.body(null, 200);
   }
 
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
+  if (c.req.method !== 'POST') {
+    return c.json({ error: 'Method not allowed' }, 405);
   }
 
   // 1. Authorization checks
-  const authHeader = req.headers.authorization;
+  const authHeader = c.req.header('authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Não autorizado. Token ausente.' });
+    return c.json({ error: 'Não autorizado. Token ausente.' }, 401);
   }
 
   const token = authHeader.split(' ')[1];
 
   try {
+    const supabase = getSupabaseClient(c.env);
+
     // Validate session token with Supabase
-    const { data: { user: authUser }, error: authError } = await supabase.auth.getUser(token);
+    const {
+      data: { user: authUser },
+      error: authError,
+    } = await supabase.auth.getUser(token);
     if (authError || !authUser) {
-      return res.status(401).json({ error: 'Sessão inválida ou expirada. Faça login novamente.' });
+      return c.json({ error: 'Sessão inválida ou expirada. Faça login novamente.' }, 401);
     }
 
     // Get auth user profile to verify role
@@ -43,19 +42,26 @@ export default async function handler(req: any, res: any) {
       .maybeSingle();
 
     if (adminProfileError || !adminProfile || adminProfile.role !== 'admin') {
-      return res.status(403).json({ error: 'Acesso negado. Apenas administradores podem lançar assinaturas manuais.' });
+      return c.json(
+        { error: 'Acesso negado. Apenas administradores podem lançar assinaturas manuais.' },
+        403
+      );
     }
 
     // 2. Parse and validate payload
-    const { userId, amount, paymentMethod, trackingCode } = req.body;
+    const body = await c.req.json().catch(() => ({}));
+    const { userId, amount, paymentMethod, trackingCode } = body as any;
 
     if (!userId || !amount || !paymentMethod) {
-      return res.status(400).json({ error: 'Campos obrigatórios ausentes: userId, amount, paymentMethod.' });
+      return c.json(
+        { error: 'Campos obrigatórios ausentes: userId, amount, paymentMethod.' },
+        400
+      );
     }
 
     const numericAmount = Number(amount);
     if (isNaN(numericAmount) || numericAmount <= 0) {
-      return res.status(400).json({ error: 'Valor da assinatura deve ser um número positivo.' });
+      return c.json({ error: 'Valor da assinatura deve ser um número positivo.' }, 400);
     }
 
     // Get selected user profile
@@ -66,7 +72,7 @@ export default async function handler(req: any, res: any) {
       .maybeSingle();
 
     if (userProfileError || !userProfile) {
-      return res.status(404).json({ error: 'Usuário selecionado não encontrado no sistema.' });
+      return c.json({ error: 'Usuário selecionado não encontrado no sistema.' }, 404);
     }
 
     const finalTrackingCode = trackingCode || `MANUAL-${Date.now()}`;
@@ -81,14 +87,17 @@ export default async function handler(req: any, res: any) {
         payment_method: paymentMethod,
         tracking_code: finalTrackingCode,
         created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
       })
       .select('*')
       .maybeSingle();
 
     if (orderError || !newOrder) {
       console.error('Erro ao inserir pedido manual no banco:', orderError);
-      return res.status(500).json({ error: 'Erro ao registrar assinatura: ' + (orderError?.message || 'Database error') });
+      return c.json(
+        { error: 'Erro ao registrar assinatura: ' + (orderError?.message || 'Database error') },
+        500
+      );
     }
 
     // 4. Activate user profile
@@ -96,18 +105,16 @@ export default async function handler(req: any, res: any) {
       .from('user_profiles')
       .update({
         is_active: true,
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
       })
       .eq('id', Number(userId));
 
     if (profileUpdateError) {
       console.error('Erro ao ativar perfil de usuário:', profileUpdateError);
-      // We continue since the order is already created
     }
 
     // 5. Calculate and insert Profit Sharing (partner_earnings)
-    // For manual payments, gateway fee is 0. 50% net is distributable.
-    const distributableAmount = numericAmount * 0.50;
+    const distributableAmount = numericAmount * 0.5;
 
     const { data: shares, error: sharesError } = await supabase
       .from('profit_sharing_config')
@@ -116,12 +123,12 @@ export default async function handler(req: any, res: any) {
     if (sharesError) {
       console.error('Erro ao carregar regras de rateio para assinatura manual:', sharesError);
     } else if (shares && shares.length > 0) {
-      const earningsToInsert = shares.map(share => {
+      const earningsToInsert = shares.map((share: any) => {
         const partnerAmount = distributableAmount * (Number(share.share_percentage) / 100);
         return {
           order_id: newOrder.id,
           user_id: share.user_id,
-          amount: Number(partnerAmount.toFixed(2))
+          amount: Number(partnerAmount.toFixed(2)),
         };
       });
 
@@ -132,17 +139,22 @@ export default async function handler(req: any, res: any) {
       if (insertErr) {
         console.error('Erro ao registrar ganhos de rateio para assinatura manual:', insertErr);
       } else {
-        console.log(`Registrados ${earningsToInsert.length} lançamentos de rateio para o pedido manual #${newOrder.id}.`);
+        console.log(
+          `Registrados ${earningsToInsert.length} lançamentos de rateio para o pedido manual #${newOrder.id}.`
+        );
       }
     }
 
     // 6. Telegram notification
-    const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-    const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+    const TELEGRAM_BOT_TOKEN = c.env.TELEGRAM_BOT_TOKEN;
+    const TELEGRAM_CHAT_ID = c.env.TELEGRAM_CHAT_ID;
 
     if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
       const planName = numericAmount > 150 ? 'Anual' : 'Mensal';
-      const formattedAmount = numericAmount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      const formattedAmount = numericAmount.toLocaleString('pt-BR', {
+        style: 'currency',
+        currency: 'BRL',
+      });
       const adminName = adminProfile.full_name || 'Admin';
       const buyerName = userProfile.full_name || 'Produtor Bananal';
 
@@ -150,14 +162,17 @@ export default async function handler(req: any, res: any) {
 
       try {
         console.log('Enviando notificação de venda manual para Telegram...');
-        const teleRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: TELEGRAM_CHAT_ID,
-            text: messageText
-          })
-        });
+        const teleRes = await fetch(
+          `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: TELEGRAM_CHAT_ID,
+              text: messageText,
+            }),
+          }
+        );
         if (!teleRes.ok) {
           console.error('Erro ao notificar Telegram para venda manual:', await teleRes.text());
         }
@@ -166,14 +181,16 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    return res.status(200).json({
-      success: true,
-      message: 'Assinatura manual lançada com sucesso!',
-      orderId: newOrder.id
-    });
-
+    return c.json(
+      {
+        success: true,
+        message: 'Assinatura manual lançada com sucesso!',
+        orderId: newOrder.id,
+      },
+      200
+    );
   } catch (err: any) {
     console.error('Erro inesperado no lançamento de assinatura manual:', err);
-    return res.status(500).json({ error: err.message || 'Erro interno do servidor.' });
+    return c.json({ error: err.message || 'Erro interno do servidor.' }, 500);
   }
 }
