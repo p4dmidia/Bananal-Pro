@@ -201,6 +201,7 @@ export default function Statement() {
       const { data, error } = await supabase
         .from('producer_areas')
         .select('*')
+        .eq('user_id', profile.id)
         .order('created_at', { ascending: true });
       if (!error && data) {
         setAreas(data || []);

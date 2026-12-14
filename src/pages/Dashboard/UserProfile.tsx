@@ -117,6 +117,7 @@ export default function UserProfile() {
       const { data, error } = await supabase
         .from("producer_areas")
         .select("*")
+        .eq("user_id", profile.id)
         .order("created_at", { ascending: false });
       if (error) throw error;
       setAreas(data || []);

@@ -94,6 +94,7 @@ export default function VirtualAssistant() {
       const { data: areas } = await supabase
         .from("producer_areas")
         .select("banana_variety")
+        .eq("user_id", profile.id)
         .limit(1);
       
       let variety = "Prata Anã";

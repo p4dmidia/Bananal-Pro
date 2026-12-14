@@ -18,30 +18,44 @@ app.use('*', async (c, next) => {
   c.res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
 });
 
-// Rewrites equivalentes ao vercel.json: /vsl e /vsl/ abrem o vsl.html
-const serveVsl = async (c: Context<{ Bindings: Env }>) => {
-  const url = new URL(c.req.url);
-  url.pathname = '/vsl';
-  let assetRes = await c.env.ASSETS.fetch(new Request(url.toString(), { method: c.req.method }));
+// Helper para servir páginas HTML estáticas (ex: /home e /vsl) sem redirect loop
+const serveStaticHtml = (targetPath: string, noCache = false) => {
+  return async (c: Context<{ Bindings: Env }>) => {
+    const url = new URL(c.req.url);
+    url.pathname = targetPath;
+    let assetRes = await c.env.ASSETS.fetch(new Request(url.toString(), { method: c.req.method }));
 
-  // Caso o asset server retorne redirect (ex: /vsl -> /vsl.html ou vice-versa), busca direto
-  if (assetRes.status >= 300 && assetRes.status < 400) {
-    const location = assetRes.headers.get('location');
-    if (location) {
-      const targetUrl = new URL(location, url);
-      assetRes = await c.env.ASSETS.fetch(
-        new Request(targetUrl.toString(), { method: c.req.method })
-      );
+    // Caso o asset server retorne redirect (ex: /vsl -> /vsl.html ou vice-versa), busca direto
+    if (assetRes.status >= 300 && assetRes.status < 400) {
+      const location = assetRes.headers.get('location');
+      if (location) {
+        const targetUrl = new URL(location, url);
+        assetRes = await c.env.ASSETS.fetch(
+          new Request(targetUrl.toString(), { method: c.req.method })
+        );
+      }
     }
-  }
 
-  return new Response(assetRes.body, {
-    status: assetRes.status,
-    statusText: assetRes.statusText,
-    headers: new Headers(assetRes.headers),
-  });
+    const headers = new Headers(assetRes.headers);
+    if (noCache) {
+      headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+      headers.set('Pragma', 'no-cache');
+      headers.set('Expires', '0');
+    }
+
+    return new Response(assetRes.body, {
+      status: assetRes.status,
+      statusText: assetRes.statusText,
+      headers,
+    });
+  };
 };
 
+// Nova Home estática em /
+app.all('/', serveStaticHtml('/home', true));
+
+// Rewrites equivalentes ao vercel.json: /vsl e /vsl/ abrem o vsl.html
+const serveVsl = serveStaticHtml('/vsl');
 app.all('/vsl', serveVsl);
 app.all('/vsl/', serveVsl);
 

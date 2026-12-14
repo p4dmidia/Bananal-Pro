@@ -695,7 +695,7 @@ export default function Overview() {
           if (profile.cep) setCep(profile.cep);
           if (profile.property_name) setFarmName(profile.property_name);
         }
-        const { data: areasData } = await supabase.from("producer_areas").select("*");
+        const { data: areasData } = await supabase.from("producer_areas").select("*").eq("user_id", profile.id);
         setRawAreas(areasData || []);
 
         const { data: varietiesData } = await supabase.from("banana_varieties").select("*");
@@ -707,7 +707,7 @@ export default function Overview() {
         const { data: txsData } = await supabase.from("transactions").select("*").eq("user_id", profile.id);
         setRawTransactions(txsData || []);
 
-        const { data: soilData } = await supabase.from("soil_analyses").select("*").order("created_at", { ascending: false });
+        const { data: soilData } = await supabase.from("soil_analyses").select("*").eq("user_id", profile.id).order("created_at", { ascending: false });
         setRawSoilAnalyses(soilData || []);
 
         const { data: tasksData } = await supabase.from("farm_tasks").select("*").eq("user_id", profile.id).eq("status", "Pendente").order("date", { ascending: true });

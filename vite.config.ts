@@ -12,9 +12,16 @@ export default defineConfig(({ mode }) => {
       react(),
       tailwindcss(),
       {
-        name: 'local-vsl-rewrite',
+        name: 'local-static-html-rewrites',
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
+            if (req.url === '/' || req.url?.startsWith('/?')) {
+              const homePath = path.resolve(__dirname, 'public', 'home.html');
+              if (fs.existsSync(homePath)) {
+                res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                return res.end(fs.readFileSync(homePath));
+              }
+            }
             if (
               req.url === '/vsl' ||
               req.url === '/vsl/' ||
